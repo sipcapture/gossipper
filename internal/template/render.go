@@ -57,6 +57,14 @@ type Context struct {
 	BasePath          string
 	// InjectionFile is the CLI -inf path; when set, [fieldN] without file= reads this CSV (SIPp-style).
 	InjectionFile string
+	// NextURL is the remote target rendered by [next_url]. Engines update it
+	// with UpdateNextURL on every received message so that it survives
+	// messages without a Contact (for example a 491 or 403 response).
+	NextURL string
+	// nextURLFromRRS is set once a message received with rrs="true" has
+	// provided NextURL; later messages without rrs then leave it alone, as
+	// in SIPp.
+	nextURLFromRRS bool
 }
 
 const infDelimiterPeekBytes = 65536
@@ -387,7 +395,7 @@ func (c Context) resolveToken(token string) (string, bool, bool) {
 	case "last_cseq_number":
 		return extractCSeqNumber(c.LastHeaders), true, false
 	case "next_url":
-		return extractContactURI(c.LastHeaders), true, false
+		return c.nextURL(), true, false
 	case "peer_tag_param":
 		tag := extractPeerTag(c.LastHeaders)
 		if tag == "" {
@@ -548,7 +556,7 @@ func (c Context) resolveTokenStrict(token string) (string, bool, error) {
 	case "last_cseq_number":
 		return extractCSeqNumber(c.LastHeaders), false, nil
 	case "next_url":
-		return extractContactURI(c.LastHeaders), false, nil
+		return c.nextURL(), false, nil
 	case "peer_tag_param":
 		tag := extractPeerTag(c.LastHeaders)
 		if tag == "" {
@@ -724,6 +732,33 @@ func extractCSeqNumber(headers map[string][]string) string {
 		return ""
 	}
 	return fields[0]
+}
+
+// UpdateNextURL records the Contact URI of a received message as the target
+// for [next_url]. A message received with rrs="true" sets it and pins it, as
+// SIPp does. Until then the most recent non-empty Contact is kept, so a
+// response without a Contact (491, 403, ...) does not clear it and the next
+// ACK or BYE still gets a Request-URI.
+func (c *Context) UpdateNextURL(headers map[string][]string, rrs bool) {
+	uri := extractContactURI(headers)
+	if uri == "" {
+		return
+	}
+	if rrs {
+		c.NextURL = uri
+		c.nextURLFromRRS = true
+		return
+	}
+	if !c.nextURLFromRRS {
+		c.NextURL = uri
+	}
+}
+
+func (c Context) nextURL() string {
+	if c.NextURL != "" {
+		return c.NextURL
+	}
+	return extractContactURI(c.LastHeaders)
 }
 
 func extractContactURI(headers map[string][]string) string {

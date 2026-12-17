@@ -12,6 +12,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- `[next_url]` no longer goes empty after a response without a Contact header (491, 403, ...). It was rendered from the last received message only, so the ACK and BYE after a re-INVITE glare went out as `ACK  SIP/2.0` / `BYE  SIP/2.0`. The engine now remembers the last Contact URI; a message received with `rrs="true"` sets and pins it, as in SIPp.
 - UAS scenarios no longer keep retransmitting a 2xx after the ACK arrives. `lastRetrans` was reset only when the matched message was a response, so a `<send retrans=...>` 200 OK followed by `<recv request="ACK"/>` was resent every interval until the BYE, and the peer's re-ACKs showed up as `unexpected-sip expected=BYE got=ACK`. Any matched receive now stops the retransmissions, as in SIPp.
 - Control UI `npm run lint` is green again: resolve the `react-hooks/set-state-in-effect` errors and the `exhaustive-deps` / `react-refresh/only-export-components` warnings surfaced by `eslint-plugin-react-hooks` v7. The `lint` script now runs with `--max-warnings 0`, and CI (`go.yml`) gates on it.
 
