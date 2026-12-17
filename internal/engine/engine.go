@@ -2469,6 +2469,7 @@ func (e *Engine) executeCall(
 				if errors.Is(err, errUnexpectedToMain) && unexpectedForMain != nil && unexpMainIndex >= 0 {
 					renderCtx.LastMessage = unexpectedForMain.Raw
 					renderCtx.LastHeaders = copyHeaders(unexpectedForMain.Headers)
+					renderCtx.UpdateNextURL(renderCtx.LastHeaders, false)
 					store.Set("_unexp.retaddr", strconv.Itoa(index+1))
 					index = unexpMainIndex
 					continue
@@ -2498,6 +2499,7 @@ func (e *Engine) executeCall(
 
 			renderCtx.LastMessage = msg.Raw
 			renderCtx.LastHeaders = copyHeaders(msg.Headers)
+			renderCtx.UpdateNextURL(renderCtx.LastHeaders, cmd.RRS)
 			if err := maybeAcceptWebRTCAnswer(callMedia, msg.Raw); err != nil {
 				return err
 			}
@@ -2569,6 +2571,7 @@ func (e *Engine) executeCall(
 			}
 			renderCtx.LastMessage = msg.raw
 			renderCtx.LastHeaders = parseCommandHeaders(msg.raw)
+			renderCtx.UpdateNextURL(renderCtx.LastHeaders, false)
 			if e.cfg.TraceMessages || e.cfg.TraceShortMsg {
 				e.traceEvent("recvCmd", callNumber, msg.raw)
 			}
