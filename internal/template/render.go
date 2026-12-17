@@ -274,6 +274,15 @@ func (c Context) renderLineStrict(line string) (string, bool, error) {
 	return value, true, nil
 }
 
+// isLastKeyword reports whether key is a built-in keyword that starts with
+// "last_" but is not a [last_<Header>] lookup, such as [last_cseq_number].
+// Such keywords must not go through the header lookup, which would find no
+// "cseq_number" header and drop the whole line.
+func isLastKeyword(key string) bool {
+	base, _ := parseArithmetic(key)
+	return strings.EqualFold(base, "last_cseq_number")
+}
+
 func (c Context) resolveToken(token string) (string, bool, bool) {
 	key := strings.TrimSuffix(strings.TrimPrefix(token, "["), "]")
 	if strings.HasPrefix(strings.ToLower(key), "file ") {
@@ -286,7 +295,7 @@ func (c Context) resolveToken(token string) (string, bool, bool) {
 	if value, ok := renderFillToken(key, c.Variables); ok {
 		return value, true, false
 	}
-	if strings.HasPrefix(strings.ToLower(key), "last_") {
+	if strings.HasPrefix(strings.ToLower(key), "last_") && !isLastKeyword(key) {
 		header := strings.TrimPrefix(key, "last_")
 		if strings.EqualFold(header, "message") {
 			return c.LastMessage, true, false
@@ -447,7 +456,7 @@ func (c Context) resolveTokenStrict(token string) (string, bool, error) {
 		}
 		return value, false, nil
 	}
-	if strings.HasPrefix(lower, "last_") {
+	if strings.HasPrefix(lower, "last_") && !isLastKeyword(key) {
 		header := strings.TrimPrefix(key, "last_")
 		if strings.EqualFold(header, "message") {
 			return c.LastMessage, false, nil

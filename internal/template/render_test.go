@@ -472,3 +472,25 @@ func BenchmarkRenderMessageStrictWithLen(b *testing.B) {
 		_, _ = RenderMessageStrict(rawWithLen, benchCtx)
 	}
 }
+
+func TestRenderLastCSeqNumberKeepsLine(t *testing.T) {
+	t.Parallel()
+
+	ctx := Context{
+		LastHeaders: map[string][]string{
+			"CSeq": {"42 CANCEL"},
+		},
+	}
+	raw := "SIP/2.0 487 Request Terminated\r\nCSeq: [last_cseq_number] INVITE\r\nContent-Length: 0\r\n\r\n"
+
+	if got := RenderMessage(raw, ctx); !strings.Contains(got, "\r\nCSeq: 42 INVITE\r\n") {
+		t.Fatalf("expected CSeq line with last CSeq number, got %q", got)
+	}
+	got, err := RenderMessageStrict(raw, ctx)
+	if err != nil {
+		t.Fatalf("strict render failed: %v", err)
+	}
+	if !strings.Contains(got, "\r\nCSeq: 42 INVITE\r\n") {
+		t.Fatalf("expected CSeq line with last CSeq number in strict render, got %q", got)
+	}
+}
