@@ -2486,9 +2486,13 @@ func (e *Engine) executeCall(
 			defer sip.PutMessage(msg)
 			e.traceCountRecv(cmd.Index)
 
-			// RFC 3261 §17.1.1.2: stop retransmitting once any response
-			// is received for the INVITE client transaction.
-			if cmd.RecvResp != "" && lastRetrans > 0 {
+			// Stop retransmitting the last sent message once the next expected
+			// message has arrived, as SIPp does: a response ends a request's
+			// retransmissions (RFC 3261 §17.1.1.2) and an ACK ends a UAS's 2xx
+			// retransmissions (RFC 3261 §13.3.1.4). Without this, a UAS that
+			// sends 200 OK with retrans= keeps resending it while it waits
+			// for the BYE.
+			if lastRetrans > 0 {
 				lastRetrans = 0
 			}
 
