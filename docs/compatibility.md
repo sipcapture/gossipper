@@ -114,7 +114,7 @@ into no-ops or empty strings.
 | `[rtpstream_video_port]` | supported | `[media_port] + 2` (SIPp audio/video offset convention); supports `+/-offset` |
 | `[date]` | supported | Current UTC date in RFC2822 form with literal `GMT` zone (matches SIPp output) |
 | `[timestamp]` | supported | Current local timestamp |
-| `[authentication]` | supported | Digest auth for `401`/`407` challenges with CLI credentials from `-au` / `-ap` or inline `username=` / `password=` params; supports `MD5` and `SHA-256` with `qop=auth` |
+| `[authentication]` | supported | Digest auth for `401`/`407` challenges with CLI credentials from `-au` / `-ap` or inline `username=` / `password=` params, which may hold keywords such as `[authentication username=[field0] password=[field1]]`; supports `MD5` and `SHA-256` with `qop=auth` |
 | `[fieldN ...]` | partial | CSV injection with `file=` and optional `line=`; variable-driven form currently uses `line=$var`, and line numbers are physical 1-based CSV rows |
 | `[file ...]` | supported | Inlines file contents from scenario-relative or absolute path |
 | `[users]` | supported | Number of configured logical users from `-users` |
