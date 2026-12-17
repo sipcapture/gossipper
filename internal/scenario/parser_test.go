@@ -388,3 +388,38 @@ func TestParseScenarioRecvRRSAttribute(t *testing.T) {
 		t.Fatalf("expected rrs=true for recv command: %+v", sc.Commands[0])
 	}
 }
+
+func TestModeFollowsFirstSIPMessage(t *testing.T) {
+	uac := `<scenario name="uac waits for BYE">
+  <send><![CDATA[INVITE sip:a@b SIP/2.0
+]]></send>
+  <recv response="200"/>
+  <recv request="BYE"/>
+  <send><![CDATA[SIP/2.0 200 OK
+]]></send>
+</scenario>`
+	sc, err := ParseString(uac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc.Mode != ModeClient {
+		t.Fatalf("scenario starting with send: mode %q, want %q", sc.Mode, ModeClient)
+	}
+
+	uas := `<scenario name="uas hangs up">
+  <pause milliseconds="1"/>
+  <recv request="INVITE"/>
+  <send><![CDATA[SIP/2.0 200 OK
+]]></send>
+  <send><![CDATA[BYE sip:a@b SIP/2.0
+]]></send>
+  <recv response="200"/>
+</scenario>`
+	sc, err = ParseString(uas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc.Mode != ModeServer {
+		t.Fatalf("scenario starting with recv request: mode %q, want %q", sc.Mode, ModeServer)
+	}
+}
