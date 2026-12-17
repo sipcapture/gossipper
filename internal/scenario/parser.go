@@ -155,6 +155,7 @@ func ParseString(data string) (Scenario, error) {
 		WebRTC:     parseBool(raw.WebRTC),
 	}
 
+	sawSIP := false
 	for _, elem := range raw.Elements {
 		switch elem.XMLName.Local {
 		case "Global":
@@ -188,8 +189,14 @@ func ParseString(data string) (Scenario, error) {
 			if cmd.Type == CommandLabel {
 				sc.Labels[cmd.LabelID] = len(sc.Commands)
 			}
-			if cmd.Type == CommandRecv && cmd.RecvReq != "" {
-				sc.Mode = ModeServer
+			// The first SIP message decides the role, as in SIPp: a scenario
+			// that starts by receiving a request is a UAS. A UAC may still
+			// receive requests later, such as a BYE from the far end.
+			if !sawSIP && (cmd.Type == CommandSend || cmd.Type == CommandRecv) {
+				sawSIP = true
+				if cmd.Type == CommandRecv && cmd.RecvReq != "" {
+					sc.Mode = ModeServer
+				}
 			}
 			sc.Commands = append(sc.Commands, cmd)
 		}
