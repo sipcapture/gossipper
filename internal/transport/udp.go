@@ -62,6 +62,9 @@ type SharedUDP struct {
 	closed        atomic.Bool
 	receiverCount int
 	sendIdx       atomic.Uint64 // round-robin index for send distribution
+	// readers counts the running readLoops; incoming is closed only after
+	// the last one returned, so no readLoop sends on a closed channel.
+	readers sync.WaitGroup
 }
 
 // NewSharedUDP binds localAddr and starts ingress goroutines. Parallelism is controlled by
@@ -88,9 +91,14 @@ func NewSharedUDPWithReceivers(localAddr string, receivers int) (*SharedUDP, err
 		incoming:      make(chan Packet, chDepth),
 		receiverCount: len(conns),
 	}
+	s.readers.Add(len(conns))
 	for _, c := range conns {
 		go s.readLoop(c)
 	}
+	go func() {
+		s.readers.Wait()
+		s.shutdownIncoming()
+	}()
 	return s, nil
 }
 
@@ -153,12 +161,14 @@ func tuneUDPConn(c *net.UDPConn) {
 }
 
 func (s *SharedUDP) readLoop(conn *net.UDPConn) {
+	defer s.readers.Done()
 	for {
 		buffer := udpBufPool.Get().([]byte)
 		n, addr, err := conn.ReadFromUDP(buffer)
 		if err != nil {
+			// With several receivers the others may still deliver: the
+			// channel closes once every readLoop has returned.
 			udpBufPool.Put(buffer)
-			s.shutdownIncoming()
 			return
 		}
 		if n <= 0 || n > maxUDPSIPDatagram {
@@ -224,7 +234,7 @@ func (s *SharedUDP) Close() error {
 				err = e
 			}
 		}
-		s.shutdownIncoming()
+		// Closing the sockets ends every readLoop, which closes incoming.
 	})
 	return err
 }
