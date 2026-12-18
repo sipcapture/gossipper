@@ -97,6 +97,32 @@ func (s *Session) SendDTMF(ctx context.Context, endpoint Endpoint, digits string
 	if digits == "" {
 		return nil
 	}
+	for _, r := range digits {
+		if _, ok := digitToEvent[r]; !ok {
+			return fmt.Errorf("unsupported DTMF digit %q", r)
+		}
+	}
+
+	// A running stream sends the events itself and keeps going.
+	s.mu.Lock()
+	reqCh, streamDone := s.dtmfReq, s.streamDone
+	s.mu.Unlock()
+	if reqCh != nil {
+		req := dtmfRequest{digits: digits, done: make(chan error, 1)}
+		select {
+		case reqCh <- req:
+			select {
+			case err := <-req.done:
+				return err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		case <-streamDone:
+			// The stream ended meanwhile: send on a datapath of our own.
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 
 	s.mu.Lock()
 	mat := s.snapshotSRTPMaterial()
@@ -182,6 +208,69 @@ func (s *Session) SendDTMF(ctx context.Context, endpoint Endpoint, digits string
 			case <-time.After(defaultInterDigitPause):
 			}
 			timestamp += clockRate * uint32(defaultInterDigitPause/time.Millisecond) / 1000
+		}
+	}
+	return nil
+}
+
+// dtmfRequest asks a running stream loop to send digits.
+type dtmfRequest struct {
+	digits string
+	done   chan error
+}
+
+// sendDTMFInStream sends digits as RFC 4733 events on a running stream's
+// socket, with its SSRC and sequence numbers, starting at timestamp.
+func (s *Session) sendDTMFInStream(ctx context.Context, w net.PacketConn, remote net.Addr, ssrc uint32, sequence *uint16, timestamp uint32, digits string, obs HEPObserver, callID string) error {
+	var localIP, remoteIP string
+	var localPort, remotePort int
+	if la, ok := w.LocalAddr().(*net.UDPAddr); ok {
+		localIP, localPort = la.IP.String(), la.Port
+	}
+	if ra, ok := remote.(*net.UDPAddr); ok {
+		remoteIP, remotePort = ra.IP.String(), ra.Port
+	}
+	runes := []rune(digits)
+	for idx, digit := range runes {
+		packets, err := BuildDTMFPackets(digit, defaultDTMFPayloadType, ssrc, sequence, &timestamp, defaultDTMFClockRate)
+		if err != nil {
+			return err
+		}
+		for i, raw := range packets {
+			if i > 0 && i < dtmfEventPackets {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(dtmfPacketInterval):
+				}
+			}
+			wire := raw
+			s.mu.Lock()
+			enc := s.srtpSend
+			s.mu.Unlock()
+			if enc != nil {
+				if wire, err = enc.EncryptRTP(nil, raw, nil); err != nil {
+					return err
+				}
+			}
+			if _, err := w.WriteTo(wire, remote); err != nil {
+				return err
+			}
+			if obs != nil {
+				_ = obs.SendRTP(time.Now(), localIP, localPort, remoteIP, remotePort, callID, raw)
+			}
+			s.mu.Lock()
+			s.stats.RTPPacketsSent++
+			s.stats.RTPOctetsSent += uint32(len(raw))
+			s.mu.Unlock()
+		}
+		if idx < len(runes)-1 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(defaultInterDigitPause):
+			}
+			timestamp += defaultDTMFClockRate * uint32(defaultInterDigitPause/time.Millisecond) / 1000
 		}
 	}
 	return nil

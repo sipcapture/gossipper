@@ -129,6 +129,13 @@ type Session struct {
 	turnRealm  string
 	turnClient *turn.Client
 	turnRelay  net.PacketConn
+
+	// While a stream runs, SendDTMF hands its digits to the stream loop
+	// over dtmfReq, so the events go out on the stream's socket, SSRC and
+	// sequence and the stream (and a recording) keep going. streamDone is
+	// closed when that loop ends. Guarded by mu.
+	dtmfReq    chan dtmfRequest
+	streamDone chan struct{}
 }
 
 // HEPObserver is implemented by the HEP client to mirror RTP/RTCP traffic to Homer.
@@ -640,6 +647,19 @@ func (s *Session) Stop() {
 
 func (s *Session) streamLoop(ctx context.Context, w net.PacketConn, remote net.Addr, cfg StreamConfig, packets [][]byte, obs HEPObserver, callID string) {
 	defer s.Stop()
+	dtmfReq := make(chan dtmfRequest)
+	done := make(chan struct{})
+	s.mu.Lock()
+	s.dtmfReq, s.streamDone = dtmfReq, done
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if s.dtmfReq == dtmfReq {
+			s.dtmfReq, s.streamDone = nil, nil
+		}
+		s.mu.Unlock()
+		close(done)
+	}()
 
 	// Limit total stream time when Duration is set.
 	if cfg.Duration > 0 {
@@ -687,6 +707,25 @@ func (s *Session) streamLoop(ctx context.Context, w net.PacketConn, remote net.A
 			}
 
 			s.waitIfPaused(ctx)
+
+			select {
+			case req := <-dtmfReq:
+				// Audio pauses while the events go out; the timestamp
+				// then moves on by the time they took.
+				start := time.Now()
+				err := s.sendDTMFInStream(ctx, w, remote, cfg.SSRC, &sequence, timestamp, req.digits, obs, callID)
+				req.done <- err
+				if err != nil {
+					return
+				}
+				clock := cfg.ClockRate
+				if clock == 0 {
+					clock = defaultDTMFClockRate
+				}
+				timestamp += uint32(time.Since(start).Seconds() * float64(clock))
+				continue
+			default:
+			}
 
 			frame, err := BuildPacket(StreamConfig{
 				PayloadType: cfg.PayloadType,
