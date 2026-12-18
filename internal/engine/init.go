@@ -33,7 +33,7 @@ func (e *Engine) runInit(ctx context.Context) error {
 		LocalPort:     e.cfg.LocalPort,
 		MediaIP:       e.cfg.LocalIP,
 		MediaIPType:   ipType(e.cfg.LocalIP),
-		MediaPort:     e.cfg.LocalPort + 2,
+		MediaPort:     callMediaPort(e.cfg.MediaPort, e.cfg.LocalPort, 1),
 		IceUfrag:      mediaSession.ICELocalUfrag(),
 		IcePwd:        mediaSession.ICELocalPwd(),
 		CallID:        newCallID(0),

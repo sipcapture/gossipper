@@ -50,7 +50,7 @@ var serverHelpSections = []struct {
 }{
 	{
 		title: "SIP bind / scenario",
-		names: []string{"sn", "sf", "s", "t", "i", "p", "au", "ap", "inf", "ip_field", "ipfield"},
+		names: []string{"sn", "sf", "s", "t", "i", "p", "media_port", "mp", "au", "ap", "inf", "ip_field", "ipfield"},
 	},
 	{title: "HTTP API (Control UI)", names: []string{"api_addr", "api_token"}},
 	{title: "TLS (SIP server / mutual TLS)", names: []string{"tls_cert", "tls_key", "tls_ca", "tls_skip_verify"}},

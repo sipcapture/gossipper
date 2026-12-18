@@ -43,6 +43,8 @@ type Config struct {
 	Transport    string
 	LocalIP      string
 	LocalPort    int
+	// MediaPort is the RTP port of call 1 (call n: +2*(n-1)); 0 = LocalPort+2.
+	MediaPort int
 	// ServerListeners binds several SIP server sockets in management mode when non-empty
 	// (UDP u1/un, TCP t1/tn, TLS l1/ln, or mixed; see run profile "listeners").
 	ServerListeners  []ServerListener
@@ -386,6 +388,8 @@ func Parse(args []string) (Config, error) {
 	fs.StringVar(&cfg.Transport, "t", cfg.Transport, "transport: u1/un/ui, t1/tn, l1/ln; client TLS aliases cl/cln; server UDP s1/sn; server TLS sl")
 	fs.StringVar(&cfg.LocalIP, "i", cfg.LocalIP, "local IP address")
 	fs.IntVar(&cfg.LocalPort, "p", cfg.LocalPort, "local port")
+	fs.IntVar(&cfg.MediaPort, "media_port", cfg.MediaPort, "RTP port of call 1 advertised in SDP as [media_port]; call n uses media_port+2*(n-1); 0 = local SIP port + 2")
+	fs.IntVar(&cfg.MediaPort, "mp", cfg.MediaPort, "alias for -media_port (SIPp-compatible)")
 	fs.StringVar(&cfg.InjectionFile, "inf", cfg.InjectionFile, "CSV path: with ui, optional -ip_field selects bind/source IP column; if omitted with ui, bind uses -i like u1/un; with TLS (cl/cln/l1/ln) optional -ip_field for per-row bind IPs; with TCP/UDP client (t1/tn/u1/un) optional -inf without -ip_field for [fieldN] only (bind uses -i)")
 	fs.IntVar(&cfg.IPField, "ip_field", cfg.IPField, "zero-based CSV column for bind/source IP (optional with -inf for ui — defaults to -i; optional for TLS cl/cln/l1/ln; not supported with TCP/UDP t1/tn/u1/un)")
 	fs.IntVar(&cfg.IPField, "ipfield", cfg.IPField, "alias for -ip_field (SIPp-compatible)")

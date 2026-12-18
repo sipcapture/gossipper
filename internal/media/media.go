@@ -390,14 +390,7 @@ func (s *Session) openRTPDatapath(endpoint Endpoint, localIP string, localPort i
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	localAddr := &net.UDPAddr{Port: localPort}
-	if localIP != "" && localIP != "0.0.0.0" && localIP != "::" {
-		localAddr.IP = net.ParseIP(localIP)
-	}
-	conn, err = net.ListenUDP("udp", localAddr)
-	if err != nil {
-		conn, err = net.ListenUDP("udp", &net.UDPAddr{IP: localAddr.IP, Port: 0})
-	}
+	conn, err = listenMediaUDP(localIP, localPort)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -556,12 +549,9 @@ func (s *Session) StartEcho(ctx context.Context, localIP string, localPort int) 
 	if localIP != "" && localIP != "0.0.0.0" && localIP != "::" {
 		localAddr.IP = net.ParseIP(localIP)
 	}
-	conn, err := net.ListenUDP("udp", localAddr)
+	conn, err := listenMediaUDP(localIP, localPort)
 	if err != nil {
-		conn, err = net.ListenUDP("udp", &net.UDPAddr{IP: localAddr.IP, Port: 0})
-		if err != nil {
-			return err
-		}
+		return err
 	}
 
 	childCtx, cancel := context.WithCancel(ctx)

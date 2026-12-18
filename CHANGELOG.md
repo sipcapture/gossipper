@@ -10,8 +10,13 @@ All notable changes to this project are documented in this file.
 - Migrate OTel log records onto `go.opentelemetry.io/otel/attribute` after `otel/log` 0.21 removed `KeyValue`/`Value`.
 - Drop the Control UI's `shadcn` dependency, which closes the unfixable `braces` alert (`GHSA-vfj7-8cjw-p6xm`) and with it the `micromatch`, `fast-glob`, `ts-morph` and `postcss-selector-parser` findings. The package was used only for its 95-line `dist/tailwind.css`, now vendored at `web/control-ui/src/shadcn-tailwind.css`; the built bundle is byte-identical.
 
+### Added
+
+- `-media_port` (alias `-mp`, run profile `media_port`): RTP port of call 1, advertised in SDP as `[media_port]`; call n uses `media_port + 2*(n-1)`. Default stays local SIP port + 2.
+
 ### Fixed
 
+- A call no longer moves its RTP socket to a random port when the `[media_port]` it advertised in SDP is busy. With a UAS on 5070 and a UAC on 5080 on one host, UAS call 5 computed port 5080, failed to bind it and silently fell back to port 0, so the peer's RTP never arrived and RTP checks failed with no hint. `rtp_stream` (echo, start, mic, pcap replay, DTMF, scale engine) now binds exactly the advertised port; on failure the call fails with `media port unavailable: cannot bind RTP port ...`, printed to stderr and written to the error trace.
 - `[next_url]` no longer goes empty after a response without a Contact header (491, 403, ...). It was rendered from the last received message only, so the ACK and BYE after a re-INVITE glare went out as `ACK  SIP/2.0` / `BYE  SIP/2.0`. The engine now remembers the last Contact URI; a message received with `rrs="true"` sets and pins it, as in SIPp.
 - UAS scenarios no longer keep retransmitting a 2xx after the ACK arrives. `lastRetrans` was reset only when the matched message was a response, so a `<send retrans=...>` 200 OK followed by `<recv request="ACK"/>` was resent every interval until the BYE, and the peer's re-ACKs showed up as `unexpected-sip expected=BYE got=ACK`. Any matched receive now stops the retransmissions, as in SIPp.
 - Control UI `npm run lint` is green again: resolve the `react-hooks/set-state-in-effect` errors and the `exhaustive-deps` / `react-refresh/only-export-components` warnings surfaced by `eslint-plugin-react-hooks` v7. The `lint` script now runs with `--max-warnings 0`, and CI (`go.yml`) gates on it.
