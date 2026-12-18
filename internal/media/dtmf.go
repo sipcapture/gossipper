@@ -25,10 +25,19 @@ const (
 	defaultDTMFPayloadType = 101
 	defaultDTMFClockRate   = 8000
 	defaultInterDigitPause = 100 * time.Millisecond
+	// dtmfPacketInterval is the time between the packets of one event.
+	dtmfPacketInterval = 50 * time.Millisecond
+	// dtmfEventPackets is how many packets carry one event before its end.
+	dtmfEventPackets = 3
+	// dtmfEndRepeats is how often the end packet is sent (RFC 4733 2.5.1.4).
+	dtmfEndRepeats = 3
 )
 
-// BuildDTMFPackets generates RFC 2833 telephone-event RTP packets for a digit.
-// Returns packets: start (marker), zero or more continuation, end (E bit set).
+// BuildDTMFPackets generates RFC 4733 (RFC 2833) telephone-event RTP packets
+// for one digit: a start packet with the marker bit, continuation packets
+// with a growing duration, and the end packet (E bit) sent three times. All
+// packets of the event carry the event's start timestamp; afterwards
+// *timestamp points past the event, so the next digit is a new event.
 func BuildDTMFPackets(digit rune, payloadType uint8, ssrc uint32, sequence *uint16, timestamp *uint32, clockRate uint32) ([][]byte, error) {
 	event, ok := digitToEvent[digit]
 	if !ok {
@@ -41,25 +50,20 @@ func BuildDTMFPackets(digit rune, payloadType uint8, ssrc uint32, sequence *uint
 		clockRate = defaultDTMFClockRate
 	}
 
-	// RFC 2833: event byte, E bit, volume (0), duration (big-endian 16-bit)
-	// Packets: start (no E), continuation(s) with duration, end (E=0x80)
-	// Per digit: send ~3 packets at 50ms intervals, last has E bit
-	packetDuration := uint32(4000) // 50ms at 8kHz = 4000
-	duration := uint32(0)
+	// Payload: event, E bit | R bit | volume, duration (big-endian 16-bit,
+	// in timestamp units since the event's start).
+	step := clockRate * uint32(dtmfPacketInterval/time.Millisecond) / 1000
+	const volume = 10 // -10 dBm0
 	var packets [][]byte
-
-	for i := 0; i < 3; i++ {
-		duration += packetDuration
-		isEnd := i == 2
-		eventByte := event
-		if isEnd {
-			eventByte |= 0x80
+	duration := uint32(0)
+	for i := 0; i < dtmfEventPackets+dtmfEndRepeats-1; i++ {
+		end := i >= dtmfEventPackets-1
+		if i < dtmfEventPackets {
+			duration += step
 		}
-		payload := []byte{
-			eventByte,
-			0, // volume
-			byte(duration >> 8),
-			byte(duration & 0xff),
+		flags := byte(volume)
+		if end {
+			flags |= 0x80
 		}
 		pkt := &rtp.Packet{
 			Header: rtp.Header{
@@ -70,7 +74,7 @@ func BuildDTMFPackets(digit rune, payloadType uint8, ssrc uint32, sequence *uint
 				SSRC:           ssrc,
 				Marker:         i == 0,
 			},
-			Payload: payload,
+			Payload: []byte{event, flags, byte(duration >> 8), byte(duration & 0xff)},
 		}
 		raw, err := pkt.Marshal()
 		if err != nil {
@@ -78,8 +82,8 @@ func BuildDTMFPackets(digit rune, payloadType uint8, ssrc uint32, sequence *uint
 		}
 		packets = append(packets, raw)
 		*sequence++
-		*timestamp += packetDuration
 	}
+	*timestamp += duration
 	return packets, nil
 }
 
@@ -143,7 +147,14 @@ func (s *Session) SendDTMF(ctx context.Context, endpoint Endpoint, digits string
 		if err != nil {
 			return err
 		}
-		for _, raw := range packets {
+		for i, raw := range packets {
+			if i > 0 && i < dtmfEventPackets {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(dtmfPacketInterval):
+				}
+			}
 			wire := raw
 			if enc != nil {
 				var encErr error
@@ -170,6 +181,7 @@ func (s *Session) SendDTMF(ctx context.Context, endpoint Endpoint, digits string
 				return ctx.Err()
 			case <-time.After(defaultInterDigitPause):
 			}
+			timestamp += clockRate * uint32(defaultInterDigitPause/time.Millisecond) / 1000
 		}
 	}
 	return nil
