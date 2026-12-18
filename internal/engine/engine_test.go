@@ -2293,6 +2293,78 @@ func TestRenderSIPMessageSupportsInlineAuthenticationAndVerifyAuth(t *testing.T)
 	}
 }
 
+func TestRenderSIPMessageAuthenticationWithNestedFieldKeywords(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	csvPath := filepath.Join(dir, "users.csv")
+	if err := os.WriteFile(csvPath, []byte("SEQUENTIAL\nalice;secret1\nbob;secret2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := New(Config{
+		Service:      "service",
+		AuthUsername: "default-user",
+		AuthPassword: "default-pass",
+	})
+	challenge := "SIP/2.0 407 Proxy Authentication Required\r\nProxy-Authenticate: Digest realm=\"test.example.com\", nonce=\"abc123\", qop=\"auth\"\r\nContent-Length: 0\r\n\r\n"
+	tmpl := "INVITE sip:bob@test.example.com SIP/2.0\r\nX-User: [field0]\r\n[authentication username=[field0] password=[field1]]\r\nContent-Length: 0\r\n\r\n"
+
+	for callNumber, want := range map[int][2]string{1: {"alice", "secret1"}, 2: {"bob", "secret2"}} {
+		ctx := templ.Context{
+			BasePath:          dir,
+			CallNumber:        callNumber,
+			InjectionFile:     csvPath,
+			CSVFieldOverrides: make(map[string]map[int]map[int]string),
+			LastMessage:       challenge,
+		}
+		rendered, err := app.renderSIPMessage(tmpl, ctx)
+		if err != nil {
+			t.Fatalf("call %d: renderSIPMessage() error = %v", callNumber, err)
+		}
+		if !strings.Contains(rendered, "Proxy-Authorization: Digest username=\""+want[0]+"\"") {
+			t.Fatalf("call %d: expected username %q, got %q", callNumber, want[0], rendered)
+		}
+		if !strings.Contains(rendered, "X-User: "+want[0]+"\r\n") {
+			t.Fatalf("call %d: other keywords not rendered, got %q", callNumber, rendered)
+		}
+		if strings.Contains(rendered, "[") || strings.Contains(rendered, "authentication#") {
+			t.Fatalf("call %d: leftover keyword text in %q", callNumber, rendered)
+		}
+		valid, err := verifyAuthHeader(rendered, want[0], want[1])
+		if err != nil {
+			t.Fatalf("call %d: verifyAuthHeader() error = %v", callNumber, err)
+		}
+		if !valid {
+			t.Fatalf("call %d: digest does not verify for %s", callNumber, want[0])
+		}
+	}
+}
+
+func TestRenderSIPMessageAuthenticationNestedVariableFallsBackToDefaults(t *testing.T) {
+	t.Parallel()
+
+	app := New(Config{
+		Service:      "service",
+		AuthUsername: "default-user",
+		AuthPassword: "default-pass",
+	})
+	ctx := templ.Context{
+		LastMessage: "SIP/2.0 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"test.example.com\", nonce=\"abc123\"\r\nContent-Length: 0\r\n\r\n",
+		Variables:   map[string]string{"user": "carol"},
+	}
+	rendered, err := app.renderSIPMessage("REGISTER sip:test.example.com SIP/2.0\r\n[authentication username=[$user]]\r\nContent-Length: 0\r\n\r\n", ctx)
+	if err != nil {
+		t.Fatalf("renderSIPMessage() error = %v", err)
+	}
+	valid, err := verifyAuthHeader(rendered, "carol", "default-pass")
+	if err != nil {
+		t.Fatalf("verifyAuthHeader() error = %v", err)
+	}
+	if !valid {
+		t.Fatalf("expected username from variable and default password, got %q", rendered)
+	}
+}
+
 func TestEngineFailsOnUnsupportedKeyword(t *testing.T) {
 	t.Parallel()
 

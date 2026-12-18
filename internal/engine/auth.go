@@ -35,7 +35,10 @@ func (e *Engine) renderSIPMessage(raw string, ctx templ.Context) (string, error)
 	ctx.ClockTick = e.clockTick()
 	ctx.DynamicID = e.nextDynamicID()
 
-	options := extractAuthKeywordOptions(raw)
+	raw, options, err := extractAuthKeywordOptions(raw, ctx)
+	if err != nil {
+		return "", err
+	}
 	if len(options) == 0 {
 		rendered, err := templ.RenderMessageStrict(raw, ctx)
 		if err != nil {
@@ -371,36 +374,90 @@ func cloneKeywords(in map[string]string) map[string]string {
 }
 
 // extractAuthKeywordOptions finds [authentication...] tokens without regexp.
-func extractAuthKeywordOptions(raw string) []authKeywordOptions {
+// Brackets are matched, so arguments may hold nested keywords such as
+// [authentication username=[field0] password=[field1]]. Nested keywords are
+// rendered with ctx; such a token is then replaced in the returned template
+// by a synthetic [authentication#N] key, because the template renderer ends a
+// keyword at the first ']'.
+func extractAuthKeywordOptions(raw string, ctx templ.Context) (string, []authKeywordOptions, error) {
 	const prefix = "[authentication"
 	// Fast path: skip ToLower allocation when the template has no auth keyword.
-	if !containsFoldCI(raw, "[authentication") {
-		return nil
+	if !containsFoldCI(raw, prefix) {
+		return raw, nil, nil
 	}
 	var options []authKeywordOptions
-	s := strings.ToLower(raw)
+	var out strings.Builder
+	rewritten := false
+	lower := strings.ToLower(raw)
+	pos := 0
 	for {
-		i := strings.Index(s, prefix)
+		i := strings.Index(lower[pos:], prefix)
 		if i < 0 {
 			break
 		}
-		start := i
-		end := strings.IndexByte(raw[start+1:], ']')
+		start := pos + i
+		end, nested := matchAuthKeywordEnd(raw, start)
 		if end < 0 {
 			break
 		}
-		end += start + 1
 		tokenKey := strings.TrimSpace(raw[start+1 : end]) // key without brackets, for ExtraKeywords lookup
-		params := parseAuthKeywordParams(tokenKey)
+		args := tokenKey
+		if nested {
+			rendered, err := ctx.RenderStrict(tokenKey)
+			if err != nil {
+				return "", nil, fmt.Errorf("render authentication keyword %q: %w", raw[start:end+1], err)
+			}
+			args = strings.TrimSpace(rendered)
+			tokenKey = fmt.Sprintf("authentication#%d", len(options))
+			out.WriteString(raw[pos:start])
+			out.WriteString("[" + tokenKey + "]")
+			rewritten = true
+		} else {
+			out.WriteString(raw[pos : end+1])
+		}
+		params := parseAuthKeywordParams(args)
 		options = append(options, authKeywordOptions{
 			tokenKey: tokenKey,
 			username: params["username"],
 			password: params["password"],
 		})
-		s = s[end+1:]
-		raw = raw[end+1:]
+		pos = end + 1
 	}
-	return options
+	if !rewritten {
+		return raw, options, nil
+	}
+	out.WriteString(raw[pos:])
+	return out.String(), options, nil
+}
+
+// matchAuthKeywordEnd returns the index of the ']' that closes the keyword
+// opened at raw[start], and whether the keyword holds nested brackets. The
+// search stays on one line; without a balanced close on that line it falls
+// back to the first ']' after start, as before.
+func matchAuthKeywordEnd(raw string, start int) (int, bool) {
+	depth := 0
+	nested := false
+	for j := start; j < len(raw); j++ {
+		switch raw[j] {
+		case '[':
+			depth++
+			if depth > 1 {
+				nested = true
+			}
+		case ']':
+			depth--
+			if depth == 0 {
+				return j, nested
+			}
+		case '\r', '\n':
+			j = len(raw)
+		}
+	}
+	end := strings.IndexByte(raw[start+1:], ']')
+	if end < 0 {
+		return -1, false
+	}
+	return start + 1 + end, false
 }
 
 func parseAuthKeywordParams(tokenKey string) map[string]string {
