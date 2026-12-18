@@ -84,6 +84,9 @@ type Config struct {
 	Transport string
 	LocalIP   string
 	LocalPort int
+	// MediaPort is the RTP port of call 1; call n uses MediaPort + 2*(n-1).
+	// 0 keeps the default base of LocalPort + 2.
+	MediaPort int
 	// ServerListeners, when non-empty, runs parallel SIP listeners (u1/un/t1/tn/l1/ln, or mixed).
 	// UDP Call-ID sessions are shared across all u1/un sockets; TCP/TLS use separate accept paths.
 	// TotalCalls applies to accepted calls summed across all listeners.
@@ -2093,7 +2096,7 @@ func (e *Engine) executeCall(
 		LocalPort:   localPort,
 		MediaIP:     localIP,
 		MediaIPType: ipType(localIP),
-		MediaPort:   clampMediaPort(localPort + 2 + ((callNumber - 1) * 2)),
+		MediaPort:   callMediaPort(e.cfg.MediaPort, localPort, callNumber),
 		IceUfrag:    callMedia.iceUfrag(),
 		IcePwd:      callMedia.icePwd(),
 		CallID:      callID,
@@ -2902,6 +2905,26 @@ func resolveNext(index int, cmd scenario.Command, vars *varStore, rnd *mrand.Ran
 	return cmd.NextIndex
 }
 
+// reportMediaPortError makes a media port bind failure visible on stderr and in the
+// error trace / event log. The call fails either way; without this the summary only
+// shows a scenario_error and RTP checks on the peer fail with no hint why.
+func (e *Engine) reportMediaPortError(callNumber int, err error) {
+	e.traceError("media-port", callNumber, err.Error())
+	fmt.Fprintf(os.Stderr, "gossipper: call %d: %v\n", callNumber, err)
+}
+
+// callMediaPort returns the RTP port advertised in SDP for call callNumber (1-based).
+// base is the -media_port value; 0 means "SIP local port + 2", the historical default.
+func callMediaPort(base, localPort, callNumber int) int {
+	if base <= 0 {
+		base = localPort + 2
+	}
+	if callNumber < 1 {
+		callNumber = 1
+	}
+	return clampMediaPort(base + (callNumber-1)*2)
+}
+
 // clampMediaPort wraps a computed media port into the valid [1024, 65535] range.
 // Without this, high ephemeral local ports combined with large call numbers can
 // produce port values > 65535, which rtpengine rejects as an invalid m= line.
@@ -3583,6 +3606,11 @@ func (e *Engine) applyActions(ctx context.Context, callNumber int, actions []sce
 			}
 		case scenario.ActionExec:
 			if err := e.applyExecAction(ctx, action, renderCtx, vars, callMedia); err != nil {
+				if errors.Is(err, media.ErrMediaPortUnavailable) {
+					// The SDP already went out with this port; say so instead of
+					// leaving only a bare "scenario_error" in the summary.
+					e.reportMediaPortError(renderCtx.CallNumber, err)
+				}
 				return actionResult{}, err
 			}
 		}

@@ -71,6 +71,7 @@ func Prepare(cfg cli.Config) (Prepared, error) {
 		Transport:        cfg.Transport,
 		LocalIP:          cfg.LocalIP,
 		LocalPort:        cfg.LocalPort,
+		MediaPort:        cfg.MediaPort,
 		ServerListeners:  listenersEng,
 		RemoteHost:       cfg.RemoteHost,
 		RemotePort:       cfg.RemotePort,
