@@ -256,11 +256,54 @@ func TestResponseRoutes(t *testing.T) {
 	if got := r.dest(resp("b4"), remote); got != remote {
 		t.Errorf("no source: dest = %v, want remote", got)
 	}
-	// The table stays bounded.
+	// Several Via values on one line: the top one's branch is the key.
+	r.noteRequest(&sip.Message{Method: "NOTIFY", Source: pbx, Headers: map[string][]string{
+		"Via": {"SIP/2.0/UDP 192.0.2.99;rport;branch=c1, SIP/2.0/UDP 192.0.2.98;branch=c2"},
+	}}, remote)
+	if got := r.dest(resp("c1"), remote); got.String() != "127.0.0.1:5070" {
+		t.Errorf("comma list: dest = %v, want 127.0.0.1:5070", got)
+	}
+	// The table stays bounded and evicts the oldest routes first.
 	for i := 0; i < 3*maxResponseRoutes; i++ {
 		r.noteRequest(req(fmt.Sprintf("x%d", i), pbx), remote)
 	}
-	if n := len(r.byBranch); n > maxResponseRoutes {
-		t.Errorf("table size = %d, want <= %d", n, maxResponseRoutes)
+	if n := len(r.byBranch); n > maxResponseRoutes || len(r.order) != n {
+		t.Errorf("table size = %d (order %d), want <= %d", n, len(r.order), maxResponseRoutes)
+	}
+	last := fmt.Sprintf("x%d", 3*maxResponseRoutes-1)
+	if got := r.dest(resp(last), remote); got.String() != "127.0.0.1:5070" {
+		t.Errorf("newest route evicted: dest = %v", got)
+	}
+}
+
+// TestResponseRoutesPort checks the port rule of RFC 3261 §18.2.2: the
+// source port with rport or when sent-by is not the source address, the
+// sent-by port otherwise.
+func TestResponseRoutesPort(t *testing.T) {
+	t.Parallel()
+
+	remote := &net.UDPAddr{IP: net.ParseIP("127.0.0.2"), Port: 5060}
+	src := netip.MustParseAddrPort("127.0.0.1:40000") // e.g. a send-only socket
+	tests := []struct {
+		name string
+		via  string
+		want string
+	}{
+		{"same host, no rport: sent-by port", "SIP/2.0/UDP 127.0.0.1:5070;branch=b", "127.0.0.1:5070"},
+		{"same host, default port", "SIP/2.0/UDP 127.0.0.1;branch=b", "127.0.0.1:5060"},
+		{"rport: source port", "SIP/2.0/UDP 127.0.0.1:5070;rport;branch=b", "127.0.0.1:40000"},
+		{"NAT: source address", "SIP/2.0/UDP 10.1.2.3:5070;branch=b", "127.0.0.1:40000"},
+		{"host name: source address", "SIP/2.0/UDP pbx.invalid:5070;branch=b", "127.0.0.1:40000"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var r responseRoutes
+			r.noteRequest(&sip.Message{Method: "NOTIFY", Source: src, Headers: map[string][]string{"Via": {tt.via}}}, remote)
+			got := r.dest([]byte("SIP/2.0 200 OK\r\nVia: "+tt.via+"\r\n\r\n"), remote)
+			if got.String() != tt.want {
+				t.Fatalf("dest = %v, want %s", got, tt.want)
+			}
+		})
 	}
 }

@@ -351,8 +351,12 @@ func ViaBranch(headers map[string][]string) (string, bool) {
 	return viaBranch(val)
 }
 
-// viaBranch returns the branch parameter of a Via header value.
+// viaBranch returns the branch parameter of the first via-parm of a Via
+// header value ("a;branch=b1, b;branch=b2" gives b1).
 func viaBranch(val string) (string, bool) {
+	if comma := strings.IndexByte(val, ','); comma >= 0 {
+		val = val[:comma]
+	}
 	// Scan for ";branch=" without allocation.
 	for i := 0; i < len(val); i++ {
 		if val[i] != ';' {
@@ -560,4 +564,26 @@ func ResponseViaBranch(raw []byte) (branch string, ok bool) {
 		return viaBranch(string(val))
 	}
 	return "", false
+}
+
+// ViaHasRport reports whether the top Via has an rport parameter (RFC 3581),
+// with or without a value.
+func ViaHasRport(headers map[string][]string) bool {
+	val, ok := Header(headers, "Via")
+	if !ok {
+		return false
+	}
+	if comma := strings.IndexByte(val, ','); comma >= 0 {
+		val = val[:comma]
+	}
+	_, params, _ := strings.Cut(val, ";")
+	for params != "" {
+		var p string
+		p, params, _ = strings.Cut(params, ";")
+		name, _, _ := strings.Cut(p, "=")
+		if strings.EqualFold(strings.TrimSpace(name), "rport") {
+			return true
+		}
+	}
+	return false
 }

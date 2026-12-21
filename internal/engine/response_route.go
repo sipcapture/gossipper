@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 
 	"github.com/sipcapture/gossipper/internal/sip"
@@ -23,10 +24,14 @@ const maxResponseRoutes = 64
 type responseRoutes struct {
 	mu       sync.Mutex
 	byBranch map[string]*net.UDPAddr
+	order    []string // branches in insertion order, oldest first
 }
 
 // noteRequest records the source of a received request that did not come
-// from remote.
+// from remote. Per RFC 3261 §18.2.2 the port is the source port when the
+// request asked for rport (RFC 3581) or its sent-by host is not the source
+// address (it came through NAT or names a host); otherwise it is the sent-by
+// port, where the peer listens even if it sent from another port.
 func (r *responseRoutes) noteRequest(msg *sip.Message, remote *net.UDPAddr) {
 	if msg == nil || msg.StatusCode != 0 || msg.Method == "" || !msg.Source.IsValid() {
 		return
@@ -36,19 +41,39 @@ func (r *responseRoutes) noteRequest(msg *sip.Message, remote *net.UDPAddr) {
 		return
 	}
 	src := net.UDPAddrFromAddrPort(netip.AddrPortFrom(msg.Source.Addr().Unmap(), msg.Source.Port()))
+	if host, port, ok := sip.ViaSentBy(msg.Headers); ok && !sip.ViaHasRport(msg.Headers) {
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+		if ip := net.ParseIP(host); ip != nil && ip.Equal(src.IP) {
+			src.Port = port
+		}
+	}
 	fromRemote := remote != nil && src.IP.Equal(remote.IP) && src.Port == remote.Port
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if fromRemote {
-		delete(r.byBranch, branch)
+		if _, ok := r.byBranch[branch]; ok {
+			delete(r.byBranch, branch)
+			for i, b := range r.order {
+				if b == branch {
+					r.order = append(r.order[:i], r.order[i+1:]...)
+					break
+				}
+			}
+		}
 		return
 	}
 	if r.byBranch == nil {
 		r.byBranch = make(map[string]*net.UDPAddr)
-	} else if len(r.byBranch) >= maxResponseRoutes {
-		clear(r.byBranch)
+	}
+	if _, seen := r.byBranch[branch]; !seen {
+		r.order = append(r.order, branch)
 	}
 	r.byBranch[branch] = src
+	// Evict the oldest routes beyond the bound.
+	for len(r.order) > maxResponseRoutes {
+		delete(r.byBranch, r.order[0])
+		r.order = r.order[1:]
+	}
 }
 
 // dest returns where payload goes: the recorded source when payload is a

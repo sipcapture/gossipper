@@ -30,6 +30,23 @@ func TestResponseViaBranch(t *testing.T) {
 	}
 }
 
+func TestViaBranchAndRportFirstValue(t *testing.T) {
+	t.Parallel()
+
+	h := map[string][]string{"Via": {"SIP/2.0/UDP a;branch=b1, SIP/2.0/UDP b;rport;branch=b2"}}
+	if got, ok := ViaBranch(h); !ok || got != "b1" {
+		t.Fatalf("ViaBranch() = %q, %v; want b1", got, ok)
+	}
+	if ViaHasRport(h) {
+		t.Fatal("ViaHasRport() = true for a later via-parm, want false")
+	}
+	for _, via := range []string{"SIP/2.0/UDP a;rport;branch=x", "SIP/2.0/UDP a;branch=x; RPORT=5070"} {
+		if !ViaHasRport(map[string][]string{"Via": {via}}) {
+			t.Errorf("ViaHasRport(%q) = false, want true", via)
+		}
+	}
+}
+
 func BenchmarkResponseViaBranch(b *testing.B) {
 	raw := []byte("SIP/2.0 200 OK\r\nFrom: <sip:a@b>;tag=1\r\nTo: <sip:c@d>;tag=2\r\nCall-ID: abc\r\nCSeq: 10 NOTIFY\r\nVia: SIP/2.0/UDP 10.0.0.1:5070;branch=z9hG4bK-1\r\nContent-Length: 0\r\n\r\n")
 	b.ReportAllocs()
