@@ -698,8 +698,12 @@ func (e *Engine) runClientShared(ctx context.Context) error {
 				return recvPooledFromMailboxWaitFirst(waitCtx, inbox)
 			}
 
+			// Per call: setdest changes only this call's destination.
+			remoteAddr := remoteAddr
+			routes := &responseRoutes{}
+			receive = routes.receive(receive, func() *net.UDPAddr { return remoteAddr })
 			send := func(payload []byte) error {
-				return shared.Send(payload, remoteAddr)
+				return shared.Send(payload, routes.dest(payload, remoteAddr))
 			}
 			setDestination := func(host string, port int) (string, error) {
 				resolved, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%d", host, port))
@@ -774,11 +778,16 @@ func (e *Engine) runClientPerCall(ctx context.Context) error {
 					packet.Release()
 					return sip.Message{}, err
 				}
+				if packet.Addr != nil {
+					msg.Source = packet.Addr.AddrPort()
+				}
 				packet.Release()
 				return msg.Copy(), nil
 			})
+			routes := &responseRoutes{}
+			receive = routes.receive(receive, func() *net.UDPAddr { return remoteAddr })
 			send := func(payload []byte) error {
-				return dialog.Send(payload)
+				return dialog.SendTo(payload, routes.dest(payload, remoteAddr))
 			}
 
 			localIP := resolveLocalIP(dialog.LocalPort(), e.cfg.LocalIP, remoteAddr.IP.String(), remoteAddr.Port)
@@ -858,8 +867,12 @@ func (e *Engine) runClientPerSourceIP(ctx context.Context) error {
 				return recvPooledFromMailboxWaitFirst(waitCtx, inbox)
 			}
 
+			// Per call: setdest changes only this call's destination.
+			remoteAddr := remoteAddr
+			routes := &responseRoutes{}
+			receive = routes.receive(receive, func() *net.UDPAddr { return remoteAddr })
 			send := func(payload []byte) error {
-				return shared.Send(payload, remoteAddr)
+				return shared.Send(payload, routes.dest(payload, remoteAddr))
 			}
 			setDestination := func(host string, port int) (string, error) {
 				resolved, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%d", host, port))
@@ -3151,6 +3164,9 @@ func (r *mailboxRegistry) dispatch(incoming <-chan transport.Packet) {
 			packet.Release()
 			sip.PutMessage(msg)
 			continue
+		}
+		if packet.Addr != nil {
+			msg.Source = packet.Addr.AddrPort()
 		}
 		packet.Release() // buffer copied into msg.Raw by ParseInto
 		callID, ok := sip.Header(msg.Headers, "Call-ID")

@@ -1,8 +1,10 @@
 package sip
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +25,9 @@ type Message struct {
 	Headers    map[string][]string
 	Body       string
 	Raw        string
+	// Source is the UDP address a received message came from; zero when
+	// unknown (TCP/TLS/WS, or a message built locally).
+	Source netip.AddrPort
 }
 
 // Parse parses raw bytes into a new Message value.
@@ -50,6 +55,7 @@ func (m *Message) Copy() Message {
 		Reason:     m.Reason,
 		Body:       m.Body,
 		Raw:        m.Raw,
+		Source:     m.Source,
 		Headers:    make(map[string][]string, len(m.Headers)),
 	}
 	for k, v := range m.Headers {
@@ -71,6 +77,7 @@ func CopyInto(dst *Message, src Message) {
 	dst.StartLine, dst.Method, dst.RequestURI = src.StartLine, src.Method, src.RequestURI
 	dst.StatusCode, dst.Reason = src.StatusCode, src.Reason
 	dst.Body, dst.Raw = src.Body, src.Raw
+	dst.Source = src.Source
 	if dst.Headers == nil {
 		dst.Headers = make(map[string][]string)
 	}
@@ -93,6 +100,7 @@ func PutMessage(m *Message) {
 	m.StartLine, m.Method, m.RequestURI = "", "", ""
 	m.StatusCode, m.Reason = 0, ""
 	m.Body, m.Raw = "", ""
+	m.Source = netip.AddrPort{}
 	msgPool.Put(m)
 }
 
@@ -340,6 +348,15 @@ func ViaBranch(headers map[string][]string) (string, bool) {
 	if !ok || val == "" {
 		return "", false
 	}
+	return viaBranch(val)
+}
+
+// viaBranch returns the branch parameter of the first via-parm of a Via
+// header value ("a;branch=b1, b;branch=b2" gives b1).
+func viaBranch(val string) (string, bool) {
+	if comma := strings.IndexByte(val, ','); comma >= 0 {
+		val = val[:comma]
+	}
 	// Scan for ";branch=" without allocation.
 	for i := 0; i < len(val); i++ {
 		if val[i] != ';' {
@@ -506,4 +523,67 @@ func BuildResponse(req Message, statusCode int, reason string) []byte {
 	b.WriteString("Content-Length: 0\r\n")
 	b.WriteString("\r\n")
 	return []byte(b.String())
+}
+
+// ResponseViaBranch returns the branch of the top Via of a raw SIP response
+// (also the compact form "v:" and the first value of a comma list). ok is
+// false when raw is not a response or its top Via has no branch.
+func ResponseViaBranch(raw []byte) (branch string, ok bool) {
+	const statusPrefix = "SIP/2.0 "
+	if !bytes.HasPrefix(raw, []byte(statusPrefix)) {
+		return "", false
+	}
+	nl := bytes.IndexByte(raw, '\n')
+	if nl < 0 {
+		return "", false
+	}
+	rest := raw[nl+1:]
+	for len(rest) > 0 {
+		var line []byte
+		if end := bytes.IndexByte(rest, '\n'); end >= 0 {
+			line, rest = rest[:end], rest[end+1:]
+		} else {
+			line, rest = rest, nil
+		}
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if len(line) == 0 {
+			return "", false // end of headers
+		}
+		colon := bytes.IndexByte(line, ':')
+		if colon < 0 {
+			continue
+		}
+		name := bytes.TrimSpace(line[:colon])
+		if !bytes.EqualFold(name, []byte("Via")) && !bytes.EqualFold(name, []byte("v")) {
+			continue
+		}
+		val := line[colon+1:]
+		if comma := bytes.IndexByte(val, ','); comma >= 0 {
+			val = val[:comma]
+		}
+		return viaBranch(string(val))
+	}
+	return "", false
+}
+
+// ViaHasRport reports whether the top Via has an rport parameter (RFC 3581),
+// with or without a value.
+func ViaHasRport(headers map[string][]string) bool {
+	val, ok := Header(headers, "Via")
+	if !ok {
+		return false
+	}
+	if comma := strings.IndexByte(val, ','); comma >= 0 {
+		val = val[:comma]
+	}
+	_, params, _ := strings.Cut(val, ";")
+	for params != "" {
+		var p string
+		p, params, _ = strings.Cut(params, ";")
+		name, _, _ := strings.Cut(p, "=")
+		if strings.EqualFold(strings.TrimSpace(name), "rport") {
+			return true
+		}
+	}
+	return false
 }
