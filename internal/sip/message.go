@@ -1,6 +1,7 @@
 package sip
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strconv"
@@ -434,6 +435,11 @@ func ViaSentBy(headers map[string][]string) (host string, port int, ok bool) {
 	if !ok || val == "" {
 		return "", 0, false
 	}
+	return viaSentBy(val)
+}
+
+// viaSentBy parses the sent-by host and port (default 5060) of a Via value.
+func viaSentBy(val string) (host string, port int, ok bool) {
 	parts := strings.SplitN(val, ";", 2)
 	sentBy := strings.TrimSpace(parts[0])
 	if idx := strings.LastIndex(sentBy, " "); idx >= 0 {
@@ -506,4 +512,80 @@ func BuildResponse(req Message, statusCode int, reason string) []byte {
 	b.WriteString("Content-Length: 0\r\n")
 	b.WriteString("\r\n")
 	return []byte(b.String())
+}
+
+// ResponseViaTarget returns where a raw outgoing SIP response must be sent
+// per RFC 3261 §18.2.2: the top Via's "received" address (or its sent-by
+// host) and the "rport" value (or the sent-by port, 5060 by default).
+// ok is false when raw is not a response or has no usable Via.
+// It scans the raw bytes without building a header map.
+func ResponseViaTarget(raw []byte) (host string, port int, ok bool) {
+	const statusPrefix = "SIP/2.0 "
+	if len(raw) < len(statusPrefix) || string(raw[:len(statusPrefix)]) != statusPrefix {
+		return "", 0, false
+	}
+	rest := raw
+	// Skip the status line.
+	if i := bytes.IndexByte(rest, '\n'); i >= 0 {
+		rest = rest[i+1:]
+	} else {
+		return "", 0, false
+	}
+	for len(rest) > 0 {
+		end := bytes.IndexByte(rest, '\n')
+		var line []byte
+		if end < 0 {
+			line, rest = rest, nil
+		} else {
+			line, rest = rest[:end], rest[end+1:]
+		}
+		if n := len(line); n > 0 && line[n-1] == '\r' {
+			line = line[:n-1]
+		}
+		if len(line) == 0 {
+			break // end of headers
+		}
+		colon := bytes.IndexByte(line, ':')
+		if colon < 0 {
+			continue
+		}
+		name := strings.TrimSpace(string(line[:colon]))
+		if !strings.EqualFold(name, "Via") && !strings.EqualFold(name, "v") {
+			continue
+		}
+		return viaTarget(string(line[colon+1:]))
+	}
+	return "", 0, false
+}
+
+// viaTarget parses the first via-parm of a Via header value.
+func viaTarget(value string) (host string, port int, ok bool) {
+	if comma := strings.IndexByte(value, ','); comma >= 0 {
+		value = value[:comma]
+	}
+	host, port, ok = viaSentBy(strings.TrimSpace(value))
+	if !ok {
+		return "", 0, false
+	}
+	params := value
+	if semi := strings.IndexByte(params, ';'); semi >= 0 {
+		params = params[semi+1:]
+	} else {
+		params = ""
+	}
+	for params != "" {
+		var p string
+		p, params, _ = strings.Cut(params, ";")
+		k, v, _ := strings.Cut(p, "=")
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		switch {
+		case strings.EqualFold(k, "received") && v != "":
+			host = v
+		case strings.EqualFold(k, "rport") && v != "":
+			if n, err := strconv.Atoi(v); err == nil && n > 0 && n < 65536 {
+				port = n
+			}
+		}
+	}
+	return host, port, true
 }

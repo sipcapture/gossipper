@@ -265,6 +265,17 @@ func (d *DialogUDP) Send(payload []byte) error {
 	return err
 }
 
+// SendTo sends payload to addr instead of the dialog's remote address, e.g.
+// a response to a request that came from another peer. A nil addr means the
+// dialog's remote address.
+func (d *DialogUDP) SendTo(payload []byte, addr *net.UDPAddr) error {
+	if addr == nil {
+		addr = d.remote
+	}
+	_, err := d.conn.WriteToUDP(payload, addr)
+	return err
+}
+
 func (d *DialogUDP) Receive(ctx context.Context) (Packet, error) {
 	// Set the read deadline upfront from the context's deadline, overwriting
 	// any stale deadline left by a previously-cancelled Receive call on this

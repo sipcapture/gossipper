@@ -698,8 +698,10 @@ func (e *Engine) runClientShared(ctx context.Context) error {
 				return recvPooledFromMailboxWaitFirst(waitCtx, inbox)
 			}
 
+			// Per call: setdest changes only this call's destination.
+			remoteAddr := remoteAddr
 			send := func(payload []byte) error {
-				return shared.Send(payload, remoteAddr)
+				return shared.Send(payload, uacResponseAddr(payload, remoteAddr))
 			}
 			setDestination := func(host string, port int) (string, error) {
 				resolved, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%d", host, port))
@@ -778,7 +780,7 @@ func (e *Engine) runClientPerCall(ctx context.Context) error {
 				return msg.Copy(), nil
 			})
 			send := func(payload []byte) error {
-				return dialog.Send(payload)
+				return dialog.SendTo(payload, uacResponseAddr(payload, remoteAddr))
 			}
 
 			localIP := resolveLocalIP(dialog.LocalPort(), e.cfg.LocalIP, remoteAddr.IP.String(), remoteAddr.Port)
@@ -858,8 +860,10 @@ func (e *Engine) runClientPerSourceIP(ctx context.Context) error {
 				return recvPooledFromMailboxWaitFirst(waitCtx, inbox)
 			}
 
+			// Per call: setdest changes only this call's destination.
+			remoteAddr := remoteAddr
 			send := func(payload []byte) error {
-				return shared.Send(payload, remoteAddr)
+				return shared.Send(payload, uacResponseAddr(payload, remoteAddr))
 			}
 			setDestination := func(host string, port int) (string, error) {
 				resolved, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%d", host, port))
@@ -1173,6 +1177,35 @@ func resolveResponseAddr(msg sip.Message, packetAddr *net.UDPAddr) *net.UDPAddr 
 		return nil
 	}
 	return &net.UDPAddr{IP: viaIP, Port: port}
+}
+
+// uacResponseAddr returns where a UDP client must send payload when payload is
+// a SIP response: the top Via target (RFC 3261 §18.2.2, received/rport
+// honoured). A request that arrived from a peer other than the remote address
+// (e.g. a PBX sending NOTIFY after REFER straight to our Contact) must be
+// answered there, not at the proxy given on the command line.
+// Returns remote for requests, for responses whose Via names remote, and when
+// the Via host cannot be resolved.
+func uacResponseAddr(payload []byte, remote *net.UDPAddr) *net.UDPAddr {
+	host, port, ok := sip.ResponseViaTarget(payload)
+	if !ok {
+		return remote
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	ip := net.ParseIP(host)
+	if ip == nil {
+		addrs, err := net.LookupHost(host)
+		if err != nil || len(addrs) == 0 {
+			return remote
+		}
+		if ip = net.ParseIP(addrs[0]); ip == nil {
+			return remote
+		}
+	}
+	if remote != nil && ip.Equal(remote.IP) && port == remote.Port {
+		return remote
+	}
+	return &net.UDPAddr{IP: ip, Port: port}
 }
 
 // serverMultiCoordinator tracks global UAS call numbering / limits when several
