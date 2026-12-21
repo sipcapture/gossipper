@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -72,21 +73,30 @@ Content-Length: 0
 </scenario>
 `
 
-// TestEngineUACAnswersInDialogRequestByVia checks RFC 3261 §18.2.2 on the UAC
-// side: a response to a request that came from a peer other than the remote
-// address goes to the request's top Via sent-by, not to the remote address.
-func TestEngineUACAnswersInDialogRequestByVia(t *testing.T) {
+// TestEngineUACAnswersRequestAtItsSource checks RFC 3261 §18.2.2 with
+// RFC 3581 on the UAC side: a response to a request that came from a peer
+// other than the remote address goes back to where the request came from,
+// not to the remote address. The Via sent-by is not trusted: behind NAT it
+// names an address that cannot be reached.
+func TestEngineUACAnswersRequestAtItsSource(t *testing.T) {
 	t.Parallel()
 
+	vias := map[string]func(pbxPort int) string{
+		"via names the pbx":    func(p int) string { return fmt.Sprintf("127.0.0.1:%d", p) },
+		"via behind nat":       func(int) string { return "192.0.2.99:5060;rport" },
+		"via is a domain name": func(int) string { return "pbx.invalid" },
+	}
 	for _, tr := range []string{"u1", "un"} {
-		t.Run(tr, func(t *testing.T) {
-			t.Parallel()
-			runUACNotifyByVia(t, tr)
-		})
+		for name, via := range vias {
+			t.Run(tr+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				runUACNotifyFromOtherPeer(t, tr, via)
+			})
+		}
 	}
 }
 
-func runUACNotifyByVia(t *testing.T, transportMode string) {
+func runUACNotifyFromOtherPeer(t *testing.T, transportMode string, notifyVia func(pbxPort int) string) {
 	t.Helper()
 	loopback := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0}
 	proxy, err := net.ListenUDP("udp", loopback)
@@ -153,8 +163,8 @@ func runUACNotifyByVia(t *testing.T, transportMode string) {
 				_, _ = proxy.WriteToUDP([]byte(ok), addr)
 			case "ACK":
 				// The PBX sends NOTIFY straight to the UAC; its Via names the PBX.
-				notify := fmt.Sprintf("NOTIFY sip:test@%s SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1:%d;branch=z9hG4bK-notify-1\r\nFrom: %s\r\nTo: %s\r\nCall-ID: %s\r\nCSeq: 10 NOTIFY\r\nEvent: refer\r\nSubscription-State: terminated;reason=noresource\r\nContent-Length: 0\r\n\r\n",
-					addr.String(), pbxPort, dialogTo, from, callID)
+				notify := fmt.Sprintf("NOTIFY sip:test@%s SIP/2.0\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bK-notify-1\r\nFrom: %s\r\nTo: %s\r\nCall-ID: %s\r\nCSeq: 10 NOTIFY\r\nEvent: refer\r\nSubscription-State: terminated;reason=noresource\r\nContent-Length: 0\r\n\r\n",
+					addr.String(), notifyVia(pbxPort), dialogTo, from, callID)
 				_, _ = pbx.WriteToUDP([]byte(notify), addr)
 			case "BYE":
 				ok := fmt.Sprintf("SIP/2.0 200 OK\r\nVia: %s\r\nFrom: %s\r\nTo: %s\r\nCall-ID: %s\r\nCSeq: %s\r\nContent-Length: 0\r\n\r\n",
@@ -194,35 +204,63 @@ func runUACNotifyByVia(t *testing.T, transportMode string) {
 			t.Fatalf("PBX got %q, want SIP/2.0 200 OK", line)
 		}
 	case line := <-proxyGotResponse:
-		t.Fatalf("response to NOTIFY went to the remote address (%q), want the Via sent-by", line)
+		t.Fatalf("response to NOTIFY went to the remote address (%q), want the NOTIFY's source", line)
 	case <-ctx.Done():
 		t.Fatal("PBX never got the response to its NOTIFY")
 	}
 }
 
-func TestUACResponseAddr(t *testing.T) {
+func TestResponseRoutes(t *testing.T) {
 	t.Parallel()
 
 	remote := &net.UDPAddr{IP: net.ParseIP("127.0.0.2"), Port: 5060}
+	pbx := netip.MustParseAddrPort("127.0.0.1:5070")
+	req := func(branch string, src netip.AddrPort) *sip.Message {
+		return &sip.Message{
+			Method:  "NOTIFY",
+			Headers: map[string][]string{"Via": {"SIP/2.0/UDP 192.0.2.99:5060;branch=" + branch}},
+			Source:  src,
+		}
+	}
+	resp := func(branch string) []byte {
+		return []byte("SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 192.0.2.99:5060;branch=" + branch + "\r\nContent-Length: 0\r\n\r\n")
+	}
+
+	var r responseRoutes
+	if got := r.dest(resp("b1"), remote); got != remote {
+		t.Fatalf("empty table: dest = %v, want remote", got)
+	}
+	r.noteRequest(req("b1", pbx), remote)
+	r.noteRequest(req("b2", remote.AddrPort()), remote)
+	r.noteRequest(req("b3", netip.AddrPortFrom(netip.MustParseAddr("::ffff:127.0.0.3"), 5080)), remote)
+
 	tests := []struct {
 		name    string
-		payload string
+		payload []byte
 		want    string
 	}{
-		{"request goes to remote", "BYE sip:x SIP/2.0\r\nVia: SIP/2.0/UDP 10.0.0.1:5070;branch=a\r\n\r\n", "127.0.0.2:5060"},
-		{"response via remote stays", "SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 127.0.0.2:5060;branch=a\r\n\r\n", "127.0.0.2:5060"},
-		{"response to other peer", "SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 127.0.0.1:5060;branch=a\r\n\r\n", "127.0.0.1:5060"},
-		{"same IP other port", "SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 127.0.0.2:5070;branch=a\r\n\r\n", "127.0.0.2:5070"},
-		{"IPv6 sent-by", "SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP [::1]:5070;branch=a\r\n\r\n", "[::1]:5070"},
-		{"unresolvable host falls back", "SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP no-such-host.invalid:5070;branch=a\r\n\r\n", "127.0.0.2:5060"},
+		{"response to other peer's request", resp("b1"), "127.0.0.1:5070"},
+		{"response to remote's request", resp("b2"), "127.0.0.2:5060"},
+		{"IPv4-mapped source unmapped", resp("b3"), "127.0.0.3:5080"},
+		{"unknown branch", resp("zz"), "127.0.0.2:5060"},
+		{"request goes to remote", []byte("BYE sip:x SIP/2.0\r\nVia: SIP/2.0/UDP 1.2.3.4;branch=b1\r\n\r\n"), "127.0.0.2:5060"},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := uacResponseAddr([]byte(tt.payload), remote)
-			if got.String() != tt.want {
-				t.Fatalf("uacResponseAddr() = %s, want %s", got, tt.want)
-			}
-		})
+		if got := r.dest(tt.payload, remote); got.String() != tt.want {
+			t.Errorf("%s: dest = %v, want %s", tt.name, got, tt.want)
+		}
+	}
+
+	// A request without a source (TCP, or built locally) is not noted.
+	r.noteRequest(&sip.Message{Method: "BYE", Headers: map[string][]string{"Via": {"SIP/2.0/UDP h;branch=b4"}}}, remote)
+	if got := r.dest(resp("b4"), remote); got != remote {
+		t.Errorf("no source: dest = %v, want remote", got)
+	}
+	// The table stays bounded.
+	for i := 0; i < 3*maxResponseRoutes; i++ {
+		r.noteRequest(req(fmt.Sprintf("x%d", i), pbx), remote)
+	}
+	if n := len(r.byBranch); n > maxResponseRoutes {
+		t.Errorf("table size = %d, want <= %d", n, maxResponseRoutes)
 	}
 }
