@@ -87,6 +87,9 @@ type Config struct {
 	// MediaPort is the RTP port of call 1; call n uses MediaPort + 2*(n-1).
 	// 0 keeps the default base of LocalPort + 2.
 	MediaPort int
+	// AutoAnswer (-aa) answers OPTIONS, INFO, NOTIFY, UPDATE and PING requests
+	// that belong to no call (unknown Call-ID) with 200 OK, like SIPp.
+	AutoAnswer bool
 	// ServerListeners, when non-empty, runs parallel SIP listeners (u1/un/t1/tn/l1/ln, or mixed).
 	// UDP Call-ID sessions are shared across all u1/un sockets; TCP/TLS use separate accept paths.
 	// TotalCalls applies to accepted calls summed across all listeners.
@@ -666,7 +669,8 @@ func (e *Engine) runClientShared(ctx context.Context) error {
 	}
 
 	registry := newMailboxRegistry(e.log)
-	registry.dispatchParallel(shared.Receive(), dispatchWorkers())
+	registry.eng = e
+	registry.dispatchParallel(shared.Receive(), dispatchWorkers(), shared)
 
 	e.perSocketMode.Store(true)
 	e.sem.Resize(e.callConcurrencyLimit(true))
@@ -815,6 +819,7 @@ func (e *Engine) runClientPerSourceIP(ctx context.Context) error {
 	}
 
 	registry := newMailboxRegistry(e.log)
+	registry.eng = e
 	sharedByIP := make(map[string]*transport.SharedUDP)
 	for _, sourceIP := range e.cfg.UISourceIPs {
 		if _, exists := sharedByIP[sourceIP]; exists {
@@ -827,7 +832,7 @@ func (e *Engine) runClientPerSourceIP(ctx context.Context) error {
 			return fmt.Errorf("transport ui failed to bind client socket on %s: %w", bindAddr, err)
 		}
 		sharedByIP[sourceIP] = shared
-		registry.dispatchParallel(shared.Receive(), dispatchWorkers())
+		registry.dispatchParallel(shared.Receive(), dispatchWorkers(), shared)
 	}
 	defer closeSharedSocketPool(sharedByIP)
 
@@ -911,6 +916,8 @@ func (e *Engine) runClientSharedTCP(ctx context.Context) error {
 	defer shared.Close()
 
 	registry := newMailboxRegistry(e.log)
+	registry.eng = e
+	registry.write = shared.Send
 	go registry.dispatchMessages(shared.Receive())
 
 	e.perSocketMode.Store(true)
@@ -1387,6 +1394,14 @@ func (e *Engine) runServerTCPSharedOn(ctx context.Context, co *serverMultiCoordi
 			mu.Lock()
 			sess, exists := sessions[callID]
 			if !exists {
+				if e.cfg.AutoAnswer && !e.firstRecvMatches(&msg) && e.autoAnswerStream(func(b []byte) error {
+					writeMu.Lock()
+					defer writeMu.Unlock()
+					return reader.Write(b)
+				}, &msg) {
+					mu.Unlock()
+					continue
+				}
 				if !e.listenerAcceptNew(listenerIdx) {
 					mu.Unlock()
 					continue
@@ -1499,7 +1514,7 @@ func (e *Engine) runServerTCPPerConnOn(ctx context.Context, co *serverMultiCoord
 			if !ok {
 				return
 			}
-			first, err := waitForFirstServerMessage(ctx, reader, firstCmd)
+			first, err := waitForFirstServerMessage(ctx, reader, firstCmd, func(m *sip.Message) { e.autoAnswerStream(reader.Write, m) })
 			if err != nil {
 				return
 			}
@@ -1565,6 +1580,11 @@ func (e *Engine) udpServerReceivePump(
 		co.mu.Lock()
 		sess, exists := co.sessions[callID]
 		if !exists {
+			if e.cfg.AutoAnswer && !e.firstRecvMatches(msg) && e.autoAnswerUDP(shared, msg, packet.Addr) {
+				co.mu.Unlock()
+				sip.PutMessage(msg)
+				continue
+			}
 			if !e.listenerAcceptNew(listenerIdx) {
 				co.mu.Unlock()
 				sip.PutMessage(msg)
@@ -1729,6 +1749,11 @@ func (e *Engine) runServerPerSourceIP(ctx context.Context) error {
 				mu.Lock()
 				sess, exists := sessions[packet.callID]
 				if !exists {
+					if e.cfg.AutoAnswer && !e.firstRecvMatches(packet.msg) && e.autoAnswerUDP(packet.shared, packet.msg, packet.remote) {
+						mu.Unlock()
+						sip.PutMessage(packet.msg)
+						continue
+					}
 					if !e.listenerAcceptNew(0) {
 						mu.Unlock()
 						sip.PutMessage(packet.msg)
@@ -1880,6 +1905,14 @@ func (e *Engine) runServerTCPShared(ctx context.Context) error {
 			mu.Lock()
 			sess, exists := sessions[callID]
 			if !exists {
+				if e.cfg.AutoAnswer && !e.firstRecvMatches(&msg) && e.autoAnswerStream(func(b []byte) error {
+					writeMu.Lock()
+					defer writeMu.Unlock()
+					return reader.Write(b)
+				}, &msg) {
+					mu.Unlock()
+					continue
+				}
 				if !e.listenerAcceptNew(0) {
 					mu.Unlock()
 					continue
@@ -1973,7 +2006,7 @@ func (e *Engine) runServerTCPPerConn(ctx context.Context) error {
 			if !ok {
 				return
 			}
-			first, err := waitForFirstServerMessage(ctx, reader, firstCmd)
+			first, err := waitForFirstServerMessage(ctx, reader, firstCmd, func(m *sip.Message) { e.autoAnswerStream(reader.Write, m) })
 			if err != nil {
 				return
 			}
@@ -3054,6 +3087,11 @@ type mailboxRegistry struct {
 	mailboxes sync.Map // map[string]chan *sip.Message (key = normalized Call-ID)
 	log       eventlog.Logger
 	logActive bool
+	// eng, when set, auto-answers (-aa) requests with no registered mailbox.
+	eng *Engine
+	// write sends such an answer on the stream transport (TCP); UDP replies on
+	// the socket the packet arrived on.
+	write func([]byte) error
 }
 
 func newMailboxRegistry(log eventlog.Logger) *mailboxRegistry {
@@ -3095,15 +3133,15 @@ func (r *mailboxRegistry) unregister(callID string) {
 // routed to a shard based on Call-ID hash to preserve per-call ordering.
 // Shard sends block to avoid dropping SIP responses under load; with
 // per-shard buffers of 4096 this only stalls if a shard is truly overloaded.
-func (r *mailboxRegistry) dispatchParallel(incoming <-chan transport.Packet, n int) {
+func (r *mailboxRegistry) dispatchParallel(incoming <-chan transport.Packet, n int, shared *transport.SharedUDP) {
 	if n < 2 {
-		go r.dispatch(incoming)
+		go r.dispatch(incoming, shared)
 		return
 	}
 	shards := make([]chan transport.Packet, n)
 	for i := range shards {
 		shards[i] = make(chan transport.Packet, 4096)
-		go r.dispatch(shards[i])
+		go r.dispatch(shards[i], shared)
 	}
 	go func() {
 		for packet := range incoming {
@@ -3157,7 +3195,7 @@ func callIDShard(raw []byte, n int) int {
 	return int(h % uint32(n))
 }
 
-func (r *mailboxRegistry) dispatch(incoming <-chan transport.Packet) {
+func (r *mailboxRegistry) dispatch(incoming <-chan transport.Packet, shared *transport.SharedUDP) {
 	for packet := range incoming {
 		msg := sip.GetMessage()
 		if err := sip.ParseInto(msg, packet.Data); err != nil {
@@ -3168,6 +3206,7 @@ func (r *mailboxRegistry) dispatch(incoming <-chan transport.Packet) {
 		if packet.Addr != nil {
 			msg.Source = packet.Addr.AddrPort()
 		}
+		src := packet.Addr
 		packet.Release() // buffer copied into msg.Raw by ParseInto
 		callID, ok := sip.Header(msg.Headers, "Call-ID")
 		if !ok {
@@ -3177,6 +3216,9 @@ func (r *mailboxRegistry) dispatch(incoming <-chan transport.Packet) {
 		callID = sip.NormalizeCallID(callID)
 		v, exists := r.mailboxes.Load(callID)
 		if !exists {
+			if r.eng != nil {
+				r.eng.autoAnswerUDP(shared, msg, src)
+			}
 			sip.PutMessage(msg)
 			continue
 		}
@@ -3215,6 +3257,9 @@ func (r *mailboxRegistry) dispatchMessagePtr(m *sip.Message) {
 	callID = sip.NormalizeCallID(callID)
 	v, exists := r.mailboxes.Load(callID)
 	if !exists {
+		if r.eng != nil && r.write != nil {
+			r.eng.autoAnswerStream(r.write, m)
+		}
 		sip.PutMessage(m)
 		return
 	}
@@ -4239,7 +4284,9 @@ type tcpReader interface {
 	Read(context.Context) (sip.Message, error)
 }
 
-func waitForFirstServerMessage(ctx context.Context, reader tcpReader, firstCmd scenario.Command) (sip.Message, error) {
+// waitForFirstServerMessage reads until a message matches the scenario's first
+// recv. onUnmatched, when non-nil, sees each message that does not (for -aa).
+func waitForFirstServerMessage(ctx context.Context, reader tcpReader, firstCmd scenario.Command, onUnmatched func(*sip.Message)) (sip.Message, error) {
 	for {
 		msg, err := reader.Read(ctx)
 		if err != nil {
@@ -4253,6 +4300,9 @@ func waitForFirstServerMessage(ctx context.Context, reader tcpReader, firstCmd s
 		}
 		if matched {
 			return msg, nil
+		}
+		if onUnmatched != nil {
+			onUnmatched(&msg)
 		}
 	}
 }

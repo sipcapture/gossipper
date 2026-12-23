@@ -139,6 +139,7 @@ These JSON keys map to `Config` / CLI (snake_case in JSON only):
 | `local_ip` | string | `-i` |
 | `local_port` | int | `-p` |
 | `media_port` | int | `-media_port` / `-mp` |
+| `auto_answer` | bool | `-aa` |
 | `listeners` | object[] | **Management / UAS only:** several SIP binds in parallel. Each element: `transport` (`u1`, `un`, `t1`, `tn`, `l1`, `ln`; optional — inherits top-level `transport`), `local_ip`, `local_port` (optional fields inherit top-level `local_ip` / `local_port`). **TLS** listeners require **`tls_cert`** / **`tls_key`** (CLI or `extra_args`). Global `total_calls` counts accepted calls across all listeners. |
 | `remote_addr` | string | `-rsa` (`host:port`) — UAC remote peer; **not** the UAS SIP listen address (use `local_ip` / `local_port` for UAS / management bind) |
 | `auth_username` | string | `-au` |

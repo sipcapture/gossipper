@@ -262,7 +262,7 @@ func (e *Engine) runServerTLSPerConn(ctx context.Context) error {
 			if !ok {
 				return
 			}
-			first, err := waitForFirstServerMessage(ctx, reader, firstCmd)
+			first, err := waitForFirstServerMessage(ctx, reader, firstCmd, nil)
 			if err != nil {
 				return
 			}
@@ -452,7 +452,7 @@ func (e *Engine) runServerTLSPerConnOn(ctx context.Context, co *serverMultiCoord
 			if !ok {
 				return
 			}
-			first, err := waitForFirstServerMessage(ctx, reader, firstCmd)
+			first, err := waitForFirstServerMessage(ctx, reader, firstCmd, nil)
 			if err != nil {
 				return
 			}

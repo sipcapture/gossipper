@@ -62,6 +62,7 @@ const (
 	KindSIPRecv        = "sip.recv"
 	KindSIPMailboxDrop = "sip.mailbox_drop"
 	KindSIPRecvCSeq    = "sip.recv_cseq_reject"
+	KindSIPAutoAnswer  = "sip.auto_answer"
 	KindCallStart      = "call.started"
 	KindCallEnd        = "call.ended"
 	KindAuth           = "auth"

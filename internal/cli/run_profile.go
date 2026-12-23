@@ -47,6 +47,7 @@ type runSpec struct {
 	LocalIP                        *string           `json:"local_ip,omitempty"`
 	LocalPort                      *int              `json:"local_port,omitempty"`
 	MediaPort                      *int              `json:"media_port,omitempty"`
+	AutoAnswer                     *bool             `json:"auto_answer,omitempty"`
 	RemoteAddr                     *string           `json:"remote_addr,omitempty"`
 	AuthUsername                   *string           `json:"auth_username,omitempty"`
 	AuthPassword                   *string           `json:"auth_password,omitempty"`
@@ -389,6 +390,9 @@ func applyRunSpec(cfg *Config, spec *runSpec, configDir string) error {
 	}
 	if spec.MediaPort != nil {
 		cfg.MediaPort = *spec.MediaPort
+	}
+	if spec.AutoAnswer != nil {
+		cfg.AutoAnswer = *spec.AutoAnswer
 	}
 	if spec.RemoteAddr != nil {
 		host, port, err := splitHostPort(strings.TrimSpace(*spec.RemoteAddr))
