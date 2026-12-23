@@ -3,8 +3,18 @@ package engine
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -45,18 +55,22 @@ func freeUDPPort(t *testing.T) int {
 	return c.LocalAddr().(*net.UDPAddr).Port
 }
 
-func startAAServer(t *testing.T, transport string, aa bool, port int) {
+func startAAServer(t *testing.T, transport string, aa bool, port int, tlsFiles ...string) {
 	t.Helper()
 	sc, err := scenario.ParseString(aaServerScenario)
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := New(Config{
+	cfg := Config{
 		Scenario: sc, Transport: transport, LocalIP: "127.0.0.1", LocalPort: port,
 		RemoteHost: "127.0.0.1", RemotePort: 5060, Service: "echo", Rate: 100,
 		TotalCalls: 1, MaxConcurrent: 1, DefaultPause: 10 * time.Millisecond,
 		DefaultRecvTO: defaultEngineTestRecvTO, AutoAnswer: aa,
-	})
+	}
+	if len(tlsFiles) == 2 {
+		cfg.TLSCertFile, cfg.TLSKeyFile = tlsFiles[0], tlsFiles[1]
+	}
+	app := New(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = app.Run(ctx) }()
@@ -243,5 +257,53 @@ func TestBuildResponseTagKeepsExistingTag(t *testing.T) {
 	m.Headers["To"] = []string{"<sip:probe@127.0.0.1>;tag=orig"}
 	if got := string(sip.BuildResponseTag(m, 200, "OK", "T1")); !strings.Contains(got, ";tag=orig\r\n") || strings.Contains(got, "T1") {
 		t.Fatalf("existing tag changed: %q", got)
+	}
+}
+
+func writeSelfSignedCert(t *testing.T) (certFile, keyFile string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certFile, keyFile = filepath.Join(dir, "c.pem"), filepath.Join(dir, "k.pem")
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certFile, keyFile
+}
+
+func TestAutoAnswerTLSServer(t *testing.T) {
+	certFile, keyFile := writeSelfSignedCert(t)
+	port := freeUDPPort(t)
+	startAAServer(t, "l1", true, port, certFile, keyFile)
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp", fmt.Sprintf("127.0.0.1:%d", port), &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	req := strings.Replace(aaRequest("OPTIONS", "aa-tls"), "SIP/2.0/UDP", "SIP/2.0/TLS", 1)
+	_, _ = conn.Write([]byte(req))
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "SIP/2.0 200 OK") {
+		t.Fatalf("first line = %q, err = %v, want 200 OK", line, err)
 	}
 }

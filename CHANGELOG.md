@@ -12,7 +12,7 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
-- `-aa` (run profile `auto_answer`): SIPp-style auto-answer. `OPTIONS`, `INFO`, `NOTIFY`, `UPDATE` and `PING` requests that belong to no call (unknown Call-ID) get a `200 OK` with a To tag, sent to the top Via. Works on UDP and TCP, client and server. A request the scenario's first `recv` expects is left to the scenario, and in-call requests are always handled by the scenario. Each answer is logged as a `sip.auto_answer` event. TLS and WebSocket are not covered yet.
+- `-aa` (run profile `auto_answer`): SIPp-style auto-answer. `OPTIONS`, `INFO`, `NOTIFY`, `UPDATE` and `PING` requests that belong to no call (unknown Call-ID) get a `200 OK` with a To tag, sent to the top Via. Works on UDP, TCP and TLS, client and server. A request the scenario's first `recv` expects is left to the scenario, and in-call requests are always handled by the scenario. Each answer is logged as a `sip.auto_answer` event. WebSocket is not covered yet.
 - `-media_port` (alias `-mp`, run profile `media_port`): RTP port of call 1, advertised in SDP as `[media_port]`; call n uses `media_port + 2*(n-1)`. Default stays local SIP port + 2.
 
 ### Fixed
