@@ -31,6 +31,8 @@ func (e *Engine) runClientSharedTLS(ctx context.Context) error {
 	defer shared.Close()
 
 	registry := newMailboxRegistry(e.log)
+	registry.eng = e
+	registry.write = shared.Send
 	go registry.dispatchMessages(shared.Receive())
 
 	e.perSocketMode.Store(false)
@@ -173,6 +175,14 @@ func (e *Engine) runServerTLSShared(ctx context.Context) error {
 			mu.Lock()
 			sess, exists := sessions[callID]
 			if !exists {
+				if e.cfg.AutoAnswer && !e.firstRecvMatches(&msg) && e.autoAnswerStream(func(b []byte) error {
+					writeMu.Lock()
+					defer writeMu.Unlock()
+					return reader.Write(b)
+				}, &msg) {
+					mu.Unlock()
+					continue
+				}
 				if !e.listenerAcceptNew(0) {
 					mu.Unlock()
 					continue
@@ -262,7 +272,7 @@ func (e *Engine) runServerTLSPerConn(ctx context.Context) error {
 			if !ok {
 				return
 			}
-			first, err := waitForFirstServerMessage(ctx, reader, firstCmd)
+			first, err := waitForFirstServerMessage(ctx, reader, firstCmd, func(m *sip.Message) { e.autoAnswerStream(reader.Write, m) })
 			if err != nil {
 				return
 			}
@@ -338,6 +348,14 @@ func (e *Engine) runServerTLSSharedOn(ctx context.Context, co *serverMultiCoordi
 			mu.Lock()
 			sess, exists := sessions[callID]
 			if !exists {
+				if e.cfg.AutoAnswer && !e.firstRecvMatches(&msg) && e.autoAnswerStream(func(b []byte) error {
+					writeMu.Lock()
+					defer writeMu.Unlock()
+					return reader.Write(b)
+				}, &msg) {
+					mu.Unlock()
+					continue
+				}
 				if !e.listenerAcceptNew(listenerIdx) {
 					mu.Unlock()
 					continue
@@ -452,7 +470,7 @@ func (e *Engine) runServerTLSPerConnOn(ctx context.Context, co *serverMultiCoord
 			if !ok {
 				return
 			}
-			first, err := waitForFirstServerMessage(ctx, reader, firstCmd)
+			first, err := waitForFirstServerMessage(ctx, reader, firstCmd, func(m *sip.Message) { e.autoAnswerStream(reader.Write, m) })
 			if err != nil {
 				return
 			}

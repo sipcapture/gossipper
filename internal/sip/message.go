@@ -479,6 +479,13 @@ func ViaSentBy(headers map[string][]string) (host string, port int, ok bool) {
 // incoming request. Copies Via, From, To, Call-ID, and CSeq per RFC 3261
 // §8.2.6. Returns the raw response bytes ready to send on the wire.
 func BuildResponse(req Message, statusCode int, reason string) []byte {
+	return BuildResponseTag(req, statusCode, reason, "")
+}
+
+// BuildResponseTag is BuildResponse that also adds ";tag=<toTag>" to the To
+// header when toTag is non-empty and the request's To has no tag yet
+// (RFC 3261 §8.2.6.2).
+func BuildResponseTag(req Message, statusCode int, reason, toTag string) []byte {
 	var b strings.Builder
 	b.Grow(256)
 	b.WriteString("SIP/2.0 ")
@@ -517,7 +524,18 @@ func BuildResponse(req Message, statusCode int, reason string) []byte {
 		}
 	}
 	writeHdr("From", "f")
-	writeHdr("To", "t")
+	to, ok := Header(req.Headers, "To")
+	if !ok {
+		to, ok = Header(req.Headers, "t")
+	}
+	if ok {
+		if toTag != "" && !strings.Contains(strings.ToLower(to), ";tag=") {
+			to += ";tag=" + toTag
+		}
+		b.WriteString("To: ")
+		b.WriteString(to)
+		b.WriteString("\r\n")
+	}
 	writeHdr("Call-ID", "i")
 	writeHdr("CSeq")
 	b.WriteString("Content-Length: 0\r\n")

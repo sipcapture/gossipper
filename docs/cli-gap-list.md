@@ -42,6 +42,7 @@ It is intentionally pragmatic:
 
 | CLI surface | Status | Priority | Notes |
 | --- | --- | --- | --- |
+| `-aa` | `supported` | `P1` | auto-answers out-of-dialog `OPTIONS`/`INFO`/`NOTIFY`/`UPDATE`/`PING` with 200 OK on UDP, TCP and TLS; not WS; in-call requests stay with the scenario |
 | `-sf`, `-sn`, `-rsa` (or positional remote address), `-s`, `-i`, `-p` | `supported` | `P0` | core scenario and addressing startup flags |
 | `-t u1`, `-t un`, `-t t1`, `-t tn`, `-t l1`, `-t ln` | `supported` | `P0` | core transport coverage for UDP/TCP/TLS modes |
 | `-t s1`, `-t sn`, `-t sl`, `-t cl`, `-t cln` | `partial` | `P1` | `s1`/`sn`: server UDP; `sl`: server TLS → `l1`; `cl`/`cln`: client TLS → `l1`/`ln` (not SIPp SCTP semantics) |
